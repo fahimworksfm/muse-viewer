@@ -69,7 +69,12 @@ const store = (() => {
     },
     get(k, d) { return data[k] != null ? data[k] : d; },
     set(k, v) { if (v == null) delete data[k]; else data[k] = v; save(); },
-    async flush() { clearTimeout(timer); if (remote) await fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }); return remote; },
+    async flush() {
+      clearTimeout(timer);
+      if (remote) await fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+      else try { localStorage.setItem('muse.settings', JSON.stringify(data)); } catch { /* storage unavailable */ }
+      return remote;
+    },
   };
 })();
 
@@ -516,6 +521,7 @@ function setStyle(name, save = true) {
 $('#tool-style').onclick = e => openMenu(e.currentTarget, [
   ...STYLES.map(([k, label, hint]) => [`${document.documentElement.dataset.style === k ? '● ' : '○ '}${label} · ${hint}`, () => setStyle(k)]),
   ...Aurora.menu(), ...Cover.menu(),
+  ...TEXT_SIZES.map(([k, label]) => [`${local.get('textSize', 'm') === k ? '● ' : '○ '}Text size: ${label}`, () => { local.set('textSize', k); applyTextSize(); }]),
 ]);
 $('#menu-btn').onclick = () => document.body.classList.toggle('side-open');
 $('#side-close').onclick = () => document.body.classList.remove('side-open');
@@ -807,6 +813,7 @@ views.timeline = {
         </div>
         <div class="card otd" id="otd"></div>
       </div>
+      <div class="foryou" id="foryou"></div>
 
       <div class="card river-card">
         <div class="river-head">
@@ -828,6 +835,7 @@ views.timeline = {
 
       <details class="insights"${store.get('insightsOpen', false) ? ' open' : ''}><summary><span>More insights</span><small>month by month · who had your attention</small></summary>
       <div class="card heat-wrap" style="margin:16px 0 34px"><div class="kicker" style="margin-bottom:10px">Month by month</div><div class="stack" id="stack"></div><div class="legend" style="margin-top:12px;flex-wrap:wrap">${TH.slice(0, 9).map(t => `<span><i style="background:${t.color}"></i>${esc(t.name)}</span>`).join('')}${TH.length > 9 ? '<span><i style="background:var(--ink-3);opacity:.5"></i>Others</span>' : ''}</div></div></details>`;
+    try { forYou($('#foryou', root)); } catch (e) { console.warn('for you', e); }
     $('details.insights').addEventListener('toggle', e => store.set('insightsOpen', e.target.open));
     this.allOnThisDay();
     this.zoom = store.get('laneZoom', 9);
@@ -1020,6 +1028,7 @@ views.timeline = {
       <div class="river-tip" id="river-tip"></div>
       ${sc.CHAPS.length ? `<div class="section-head"><div><div class="kicker">Chapters</div><h2>Your story, in chapters</h2></div><p class="faint" style="margin:0">Chapters split at long silences. Click a title to rename it.</p></div>
       <div class="chapters" id="chapters"></div>` : '<div id="chapters" hidden></div>'}
+      <div class="moments" id="moments"></div>
       <div class="interludes" id="interludes"></div>
       <details class="insights"${store.get('insightsOpen', false) ? ' open' : ''}><summary><span>More insights</span><small>calendar · when you talk · your week</small></summary>
         <div class="card heat-wrap" style="margin:16px 0 18px"><div class="kicker" style="margin-bottom:10px">Every day</div><div class="heat" id="heat"></div></div>
@@ -1028,6 +1037,7 @@ views.timeline = {
           <div class="card"><div class="kicker">Rhythm</div><h3 style="font-size:22px;margin:4px 0 10px">Your week</h3><div id="weekbars"></div></div>
         </div>
       </details>`;
+    try { moments(sc, $('#moments', root)); } catch (e) { console.warn('moments', e); }
     $('details.insights').addEventListener('toggle', e => store.set('insightsOpen', e.target.open));
     $('#pt-read').onclick = () => Reader.open(sc);
     $('#pt-more').onclick = e => {
@@ -1827,10 +1837,15 @@ const Saved = (() => {
     openDrawer(`<div class="kicker">Saved</div><h2>${num(all.length)} saved message${all.length === 1 ? '' : 's'}</h2>
       <p class="muted" style="margin:0 0 12px">Tap a message while reading to save it, add a note, or put it in a collection.${POCKET ? ' Saved on this phone.' : ''}</p>
       ${cols.length ? `<div class="chips" style="margin-bottom:14px"><button class="chip${filter ? '' : ' on'}" data-bcol="">All</button>${cols.map(c => `<button class="chip${filter === c ? ' on' : ''}" data-bcol="${esc(c)}">${esc(c)} <span class="faint">${all.filter(b => (b.c || []).includes(c)).length}</span></button>`).join('')}</div>` : ''}
-      ${rows || '<div class="empty">Nothing saved yet. Open a conversation and tap any message.</div>'}`);
+      ${rows || '<div class="empty">Nothing saved yet. Open a conversation and tap any message.</div>'}
+      ${hiddenList()}
+      <div class="saved-sync"><b>Phone ⇄ Mac</b><span class="faint">Move your saved and hidden messages to your other device.</span>
+        <div><button class="chip" data-bexport>⇩ Export</button><label class="chip">⇧ Import<input type="file" accept=".json,application/json" data-bimport hidden></label></div></div>`);
     const body = $('#drawer-body');
+    const imp = $('[data-bimport]', body); if (imp) imp.onchange = () => imp.files[0] && importSaved(imp.files[0]);
     body.onclick = e => {
       const c = e.target.closest('[data-bcol]'); if (c) return open(c.dataset.bcol);
+      if (e.target.closest('[data-bexport]')) return exportSaved();
       const it = e.target.closest('[data-bk]'); if (!it) return;
       const hit = resolve(it.dataset.bk);
       if (e.target.closest('[data-bopen]') && hit) { closeDrawer(true); Reader.open(threadScope(hit[0]), hit[1]); }
@@ -1853,6 +1868,7 @@ const Reader = (() => {
       <button class="icon-btn" data-rmore aria-label="More">⋯</button>
     </header>
     <div class="rd-body"><div class="rd-list"></div></div>
+    <div class="rd-dock" aria-label="Years"></div>
     <div class="rd-scrub" aria-label="Jump through time"><div class="rd-years"></div><div class="rd-thumb"></div><div class="rd-pop"></div></div>`;
   document.body.appendChild(el);
   const body = $('.rd-body', el), list = $('.rd-list', el), scrub = $('.rd-scrub', el), thumbEl = $('.rd-thumb', el), pop = $('.rd-pop', el);
@@ -1921,7 +1937,7 @@ const Reader = (() => {
   function sync() {
     const n = sc.M.length, i = firstVisible();
     thumbEl.style.top = `${(n > 1 ? i / (n - 1) : 0) * 100}%`;
-    try { local.set('read.' + sc.cid, String(i)); } catch { /* ignore */ }
+    try { local.set('read.' + sc.cid, String(i)); local.set('lastRead', JSON.stringify({ k: sc.k, i })); } catch { /* ignore */ }
   }
   body.addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(grow); } }, { passive: true });
 
@@ -1933,6 +1949,7 @@ const Reader = (() => {
     pop.textContent = fmt(sc.M[i][T], { month: 'short', year: 'numeric' }); pop.style.top = `${fracAt(y) * 100}%`; thumbEl.style.top = pop.style.top;
     if (final || performance.now() - lastJump > 140) { lastJump = performance.now(); jump(i, false); }
   }
+  el.addEventListener('click', e => { const y = e.target.closest('[data-jy]'); if (y) jump(+y.dataset.jy, false); });
   scrub.addEventListener('pointerdown', e => { dragging = true; scrub.setPointerCapture(e.pointerId); scrub.classList.add('on'); scrubTo(e.clientY); });
   scrub.addEventListener('pointermove', e => { if (dragging) scrubTo(e.clientY); });
   scrub.addEventListener('pointerup', e => { if (!dragging) return; dragging = false; scrub.classList.remove('on'); scrubTo(e.clientY, true); });
@@ -1947,6 +1964,9 @@ const Reader = (() => {
       if (f - last >= 0.045) last = f;
     }
     $('.rd-years', el).innerHTML = html;
+    $('.rd-dock', el).innerHTML = Array.from({ length: y1 - y0 + 1 }, (_, j) => y0 + j)
+      .map(y => [y, lowerBound(M, Date.UTC(y, 0, 1) / 1000)]).filter(([, i]) => i < n)
+      .map(([y, i]) => `<button class="chip" data-jy="${i}">${y}</button>`).join('');
   }
 
   function open(scope, i = null, opts = {}) {
@@ -1987,12 +2007,14 @@ const Reader = (() => {
         <button data-a="save">${isSaved ? '★ Edit saved message' : '☆ Save, add a note or collection'}</button>
         ${m[TXT] ? '<button data-a="copy">⧉ Copy text</button>' : ''}
         <button data-a="day">🗓 Everything from that day</button>
+        ${m[KIND] === 'deleted' ? '' : '<button data-a="hide">🙈 Hide this message</button>'}
         <button data-sclose>Cancel</button></div>`);
     p.onclick = ev => {
       const a = ev.target.closest('[data-a]')?.dataset.a; if (!a) return;
       if (a === 'save') Saved.edit(sc.k, i, () => { const h = new Set(); Saved.list().forEach(x => { const r = Saved.resolve(x.k); if (r && r[0] === sc.k) h.add(r[1]); }); saved = h; const r = list.querySelector(`.bb[data-i="${i}"]`); if (r) r.outerHTML = bubble(i); });
       if (a === 'copy') { navigator.clipboard?.writeText(m[TXT]).then(() => toast('Copied'), () => toast('Couldn’t copy')); Sheet.close(); }
       if (a === 'day') { Sheet.close(); close(); openDay(sc, dayKey(m[T])); }
+      if (a === 'hide') { Sheet.close(); hideMessage(sc.k, i); const r = list.querySelector(`.bb[data-i="${i}"]`); if (r) r.outerHTML = bubble(i); }
     };
   });
   return { open, close, get on() { return !el.hidden; } };
@@ -2176,7 +2198,7 @@ const Review = (() => {
     Story.open(sc, c);
   }
   $('#story-stage').addEventListener('click', e => { const b = e.target.closest('[data-review-year]'); if (b) { e.stopPropagation(); play(Story.sc || SC, +b.dataset.reviewYear); } }, true);
-  return { pick, play, years };
+  return { pick, play, years, STOP };
 })();
 
 /* ------------------------------------------------------------------ Memory Galaxy: every message is a star */
@@ -2223,7 +2245,8 @@ views.galaxy = {
           <div class="gx-row">${who}</div>
           <div class="gx-row"><button class="chip gx-year on" data-y="">All years</button>${G.yearsX.map(([y]) => `<button class="chip gx-year" data-y="${y}">${y}</button>`).join('')}</div>
         </div>
-        <div class="gx-zoom"><button class="icon-btn" data-z="0.75" aria-label="Zoom in">+</button><button class="icon-btn" data-z="1.33" aria-label="Zoom out">−</button><button class="icon-btn" data-z="reset" aria-label="Reset view">⟲</button></div>
+        <div class="gx-zoom"><button class="icon-btn" data-z="0.75" aria-label="Zoom in">+</button><button class="icon-btn" data-z="1.33" aria-label="Zoom out">−</button><button class="icon-btn" data-z="reset" aria-label="Reset view">⟲</button><button class="icon-btn" data-play aria-label="Replay the years">▶</button></div>
+        <div class="gx-replay" hidden></div>
         <div class="gx-card" hidden></div>
         <div class="gx-badge"></div>
       </div>`;
@@ -2282,6 +2305,23 @@ views.galaxy = {
         hit ? gx.years(hit[1], hit[2]) : gx.years(null, null); card.hidden = true;
       }
       if (z) z.dataset.z === 'reset' ? gx.reset() : gx.zoom(+z.dataset.z);
+      if (e.target.closest('[data-play]')) replay();
+    };
+    const t0 = sc.M[0][T], span = Math.max(1, sc.M.at(-1)[T] - t0), lab = $('.gx-replay', root), playBtn = $('[data-play]', root);
+    let rp = 0;
+    const replay = () => {
+      if (rp) { cancelAnimationFrame(rp); rp = 0; gx.years(null, null); lab.hidden = true; playBtn.textContent = '▶'; return; }
+      $$('.gx-year', root).forEach(b => b.classList.toggle('on', !b.dataset.y)); card.hidden = true;
+      const start = performance.now(), dur = reducedMotion() ? 4000 : 14000;
+      lab.hidden = false; playBtn.textContent = '■';
+      const step = now => {
+        if (!this.gx) return;
+        const x = Math.min(1, (now - start) / dur);
+        gx.years(-1, Math.max(0.0005, x));
+        lab.textContent = fmt(t0 + x * span, { month: 'long', year: 'numeric' });
+        if (x < 1) rp = requestAnimationFrame(step); else { rp = 0; playBtn.textContent = '▶'; setTimeout(() => { lab.hidden = true; }, 1600); }
+      };
+      rp = requestAnimationFrame(step);
     };
   },
   leave() { this.gx && this.gx.dispose(); this.gx = null; this.done = false; $('#view-galaxy').innerHTML = ''; },
@@ -2521,14 +2561,211 @@ const Aurora = (() => {
   return { update, menu: () => document.documentElement.dataset.style === 'night' ? [[`${local.get('aurora', '1') !== '0' ? '● ' : '○ '}Aurora light in the background`, () => { local.set('aurora', local.get('aurora', '1') !== '0' ? '0' : '1'); update(); }]] : [] };
 })();
 
+
+/* ------------------------------------------------------------------ hidden messages: kept out of sight everywhere, on this device's settings */
+function applyHidden() {
+  const keys = store.get('hiddenMsgs', []);
+  if (!keys.length) return;
+  for (const key of keys) {
+    const hit = Saved.resolve(key); if (!hit) continue;
+    const m = TH[hit[0]].messages[hit[1]];
+    if (m[ATT] >= 0) { const x = TH[hit[0]].media[m[ATT]]; if (x) x.ty = 'hidden'; m[ATT] = -1; }
+    m[KIND] = 'deleted'; m[TXT] = 'Hidden message';
+  }
+}
+function hideMessage(k, i) {
+  const key = Saved.keyOf(k, i), list = store.get('hiddenMsgs', []);
+  if (!list.includes(key)) list.push(key);
+  store.set('hiddenMsgs', list);
+  const m = TH[k].messages[i];
+  if (m[ATT] >= 0) { const x = TH[k].media[m[ATT]]; if (x) x.ty = 'hidden'; m[ATT] = -1; }
+  m[KIND] = 'deleted'; m[TXT] = 'Hidden message';
+  Object.keys(scopes).forEach(id => { delete scopes[id]; });
+  toast('Hidden. Undo any time in Saved → Hidden messages');
+}
+function hiddenList() {
+  const keys = store.get('hiddenMsgs', []);
+  if (!keys.length) return '';
+  return `<details class="hidden-list"><summary>🙈 ${keys.length} hidden message${keys.length === 1 ? '' : 's'}</summary>
+    ${keys.map(k => { const [t] = k.split('|'); return `<div class="hidden-row"><span>${fDate(+t)} · ${fTime(+t)}</span><button class="chip" data-unhide="${esc(k)}">Show again</button></div>`; }).join('')}</details>`;
+}
+document.addEventListener('click', e => {
+  const u = e.target.closest('[data-unhide]'); if (!u) return;
+  store.set('hiddenMsgs', store.get('hiddenMsgs', []).filter(k => k !== u.dataset.unhide));
+  store.flush().catch(() => {}).finally(() => { try { sessionStorage.setItem('muse.toast', 'Message shown again'); } catch { /* no storage */ } location.reload(); });
+});
+
+/* ------------------------------------------------------------------ saved: move them between the phone and the Mac */
+function exportSaved() {
+  const data = { muse: 'saved', v: 1, at: new Date().toISOString(), bookmarks: store.get('bookmarks', []), hidden: store.get('hiddenMsgs', []) };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+  a.download = `Muse saved ${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  toast('Saved file downloaded. Open it in Muse on your other device: Saved → Import');
+}
+function importSaved(file) {
+  file.text().then(txt => {
+    const d = JSON.parse(txt);
+    if (d.muse !== 'saved') throw new Error('not a saved file');
+    const mine = store.get('bookmarks', []), by = new Map(mine.map(b => [b.k, b]));
+    let added = 0;
+    for (const b of d.bookmarks || []) {
+      const cur = by.get(b.k);
+      if (!cur) { by.set(b.k, b); added++; continue; }
+      cur.c = [...new Set([...(cur.c || []), ...(b.c || [])])];
+      if ((b.n || '').length > (cur.n || '').length) cur.n = b.n;
+    }
+    store.set('bookmarks', [...by.values()].sort((a, b) => (b.at || 0) - (a.at || 0)));
+    const hid = new Set([...store.get('hiddenMsgs', []), ...(d.hidden || [])]);
+    const newHidden = hid.size !== store.get('hiddenMsgs', []).length;
+    store.set('hiddenMsgs', [...hid]);
+    Saved.refreshCount();
+    if (newHidden) { store.flush().catch(() => {}).finally(() => { try { sessionStorage.setItem('muse.toast', `Imported ${added} saved message${added === 1 ? '' : 's'}`); } catch { /* */ } location.reload(); }); return; }
+    toast(`Imported ${added} new saved message${added === 1 ? '' : 's'}`); Saved.open();
+  }).catch(() => toast('That isn’t a Muse saved file'));
+}
+
+/* ------------------------------------------------------------------ "for you": the top of the home page */
+function forYou(el) {
+  const out = [];
+  let last = null; try { last = JSON.parse(local.get('lastRead', 'null')); } catch { /* */ }
+  if (last && TH[last.k] && TH[last.k].messages[last.i]) {
+    const t = TH[last.k], m = t.messages[last.i];
+    out.push(`<button class="fy" data-fy="read" style="--c:${t.color}"><span class="fy-k">Continue reading</span><b>${esc(t.name)}</b><span class="fy-s">${fDate(m[T])}${m[TXT] ? ' · “' + esc(m[TXT].slice(0, 60)) + (m[TXT].length > 60 ? '…' : '') + '”' : ''}</span></button>`);
+  }
+  const saved = Saved.list().map(b => [b, Saved.resolve(b.k)]).filter(x => x[1]);
+  if (saved.length) {
+    const d = new Date(), [b, hit] = saved[Math.floor(seeded(d.getFullYear() * 400 + d.getMonth() * 31 + d.getDate()) * saved.length)];
+    const t = TH[hit[0]], m = t.messages[hit[1]];
+    out.push(`<button class="fy" data-fy="saved" data-k="${hit[0]}" data-i="${hit[1]}" style="--c:${t.color}"><span class="fy-k">★ From your saved</span><b>“${esc((m[TXT] || b.x || 'a photo').slice(0, 80))}”</b><span class="fy-s">${esc(m[WHO] === 1 ? ME : t.name)} · ${fDate(m[T])}</span></button>`);
+  }
+  const A = allScope(), y = new Date().getFullYear() - 1;
+  const ys = Review.years(A);
+  const ry = ys.includes(y) ? y : ys[0];
+  if (ry) out.push(`<button class="fy" data-fy="review" data-y="${ry}" style="--c:#f472b6"><span class="fy-k">Year in review</span><b>Your ${ry}</b><span class="fy-s">the people, the words, the photos</span></button>`);
+  out.push(`<button class="fy" data-fy="search" style="--c:#38bdf8"><span class="fy-k">Find anything</span><b>Search every message</b><span class="fy-s">a word, a phrase, a day</span></button>`);
+  el.innerHTML = `<div class="kicker" style="margin:0 0 10px">For you</div><div class="fy-row">${out.join('')}</div>`;
+  el.onclick = e => {
+    const b = e.target.closest('[data-fy]'); if (!b) return;
+    if (b.dataset.fy === 'read') Reader.open(threadScope(last.k), last.i);
+    if (b.dataset.fy === 'saved') Reader.open(threadScope(+b.dataset.k), +b.dataset.i);
+    if (b.dataset.fy === 'review') Review.play(allScope(), +b.dataset.y);
+    if (b.dataset.fy === 'search') Search.open();
+  };
+}
+
+/* ------------------------------------------------------------------ firsts and milestones, and inside jokes */
+const LOVE = /\b(i love (you|u)|love (you|u|ya)|luv (you|u)|ily)\b/i, MISS = /\b(i miss (you|u)|miss (you|u|ya))\b/i;
+function milestones(sc) {
+  const M = sc.M, out = [], n = M.length;
+  const add = (i, icon, label) => { if (i != null && i >= 0 && i < n) out.push({ i, icon, label }); };
+  add(0, '👋', 'The first message');
+  if (sc.photos.length) add(sc.MED[sc.photos[0]].m, '📷', 'The first photo');
+  if (sc.audios.length) add(sc.MED[sc.audios[0]].m, '🎤', 'The first voice note');
+  if (sc.CALLS.length) add(sc.CALLS[0].m, '📞', 'The first call');
+  const firstOf = re => { for (let i = 0; i < n; i++) if (M[i][KIND] === 'text' && re.test(M[i][TXT] || '')) return i; return -1; };
+  const lv = firstOf(LOVE); if (lv >= 0) add(lv, '❤️', `The first “love you”, from ${nameOf(sc, M[lv][WHO])}`);
+  const ms = firstOf(MISS); if (ms >= 0) add(ms, '🥺', `The first “miss you”, from ${nameOf(sc, M[ms][WHO])}`);
+  for (const k of [1000, 5000, 10000, 25000, 50000, 100000]) if (n >= k) add(k - 1, '✨', `Message number ${num(k)}`);
+  let gap = 0, gi = -1;
+  for (let i = 1; i < n; i++) { const g = M[i][T] - M[i - 1][T]; if (g > gap) { gap = g; gi = i; } }
+  if (gap > 14 * 86400) add(gi, '🌙', `Back after ${Math.round(gap / 86400)} days of silence`);
+  const bd = sc.S.busiestDay?.[0];
+  if (bd) add(lowerBound(M, dayT(bd)), '🔥', `The busiest day: ${num(sc.S.busiestDay[1])} messages`);
+  return out.sort((a, b) => a.i - b.i);
+}
+let GRAMS = null; // every word pair, counted per conversation: built once, in the background
+function buildGrams() {
+  if (GRAMS) return GRAMS;
+  const STOP = Review.STOP, all = new Map(), per = TH.map(() => new Map());
+  TH.forEach((t, k) => {
+    const mp = per[k];
+    for (const m of t.messages) {
+      if (m[KIND] !== 'text' || !m[TXT]) continue;
+      const w = fold(m[TXT]).replace(/https?:\/\/\S+/g, ' ').match(/\p{L}[\p{L}']*/gu); if (!w) continue;
+      const seen = new Set(), side = m[WHO] === 1 ? 1 : 0;
+      for (let j = 0; j < w.length; j++) {
+        const grams = [];
+        if (w[j].length >= 4 && !STOP.has(w[j])) grams.push(w[j]);
+        if (j + 1 < w.length && !(STOP.has(w[j]) && STOP.has(w[j + 1]))) grams.push(w[j] + ' ' + w[j + 1]);
+        for (const g of grams) {
+          if (seen.has(g)) continue; seen.add(g);
+          let e = mp.get(g); if (!e) mp.set(g, e = [0, 0, m[T]]); e[side]++;
+          all.set(g, (all.get(g) || 0) + 1);
+        }
+      }
+    }
+  });
+  return GRAMS = { all, per };
+}
+function insideJokes(sc) {
+  const { all, per } = buildGrams(), mp = per[sc.k], total = sc.M.length;
+  const res = [];
+  for (const [g, [a, b, first]] of mp) {
+    const here = a + b; if (here < 5 || !a || !b) continue;
+    const elsewhere = all.get(g) - here;
+    const score = here / (1 + elsewhere * 3) * (g.includes(' ') ? 1.6 : 1);
+    if (elsewhere <= here * 0.15 && score > 2.5) res.push({ g, here, first, score });
+  }
+  res.sort((x, y) => y.score - x.score);
+  const pick = []; for (const r of res) { if (pick.some(p => p.g.includes(r.g) || r.g.includes(p.g))) continue; pick.push(r); if (pick.length >= 10) break; }
+  return pick.map(r => ({ ...r, per: total ? r.here / total : 0 }));
+}
+function moments(sc, el) {
+  const ms = milestones(sc);
+  el.innerHTML = `<div class="section-head"><div><div class="kicker">Moments</div><h2>Firsts and milestones</h2></div></div>
+    <div class="ms-row">${ms.map(x => { const m = sc.M[x.i]; return `<button class="ms" data-i="${x.i}"><span class="ms-ico">${x.icon}</span><span class="ms-l">${esc(x.label)}</span><span class="ms-d">${fDate(m[T])}</span>${m[TXT] && m[KIND] === 'text' ? `<span class="ms-q">“${esc(m[TXT].slice(0, 90))}${m[TXT].length > 90 ? '…' : ''}”</span>` : ''}</button>`; }).join('')}</div>
+    <div class="jokes" id="jokes"><div class="faint" style="padding:8px 2px">Finding your inside jokes…</div></div>`;
+  el.onclick = e => {
+    const b = e.target.closest('.ms'); if (b) return Reader.open(sc, +b.dataset.i);
+    const j = e.target.closest('[data-joke]'); if (j) { Search.open({ k: sc.k }); const q = $('#sr-q'); q.value = `"${j.dataset.joke}"`; q.dispatchEvent(new Event('input')); }
+  };
+  const fill = () => {
+    if (!document.body.contains(el)) return;
+    const jk = insideJokes(sc), box = $('#jokes', el); if (!box) return;
+    box.innerHTML = jk.length ? `<div class="section-head" style="margin-top:22px"><div><div class="kicker">Only you two</div><h2>Inside jokes</h2></div><p class="faint" style="margin:0">Words you use together, and hardly anywhere else. Tap one to find every time.</p></div>
+      <div class="joke-cloud">${jk.map((x, r) => `<button class="joke" data-joke="${esc(x.g)}" style="font-size:${Math.round(22 - r * 1.1)}px"><b>${esc(x.g)}</b><small>${num(x.here)}× · since ${fmt(x.first, { month: 'short', year: 'numeric' })}</small></button>`).join('')}</div>`
+      : '';
+  };
+  (window.requestIdleCallback || (f => setTimeout(f, 200)))(fill);
+}
+
+/* ------------------------------------------------------------------ text size, quick lock, what's new */
+const TEXT_SIZES = [['s', 'Small', 0.92], ['m', 'Normal', 1], ['l', 'Large', 1.12], ['xl', 'Extra large', 1.25]];
+function applyTextSize() { const z = (TEXT_SIZES.find(x => x[0] === local.get('textSize', 'm')) || TEXT_SIZES[1])[2]; document.documentElement.style.setProperty('--tz', z); document.documentElement.classList.toggle('tz', z !== 1); }
+function quickLock() {
+  if (POCKET && window.MUSE_LOCK) return window.MUSE_LOCK();
+  const c = document.createElement('div'); c.className = 'curtain';
+  c.innerHTML = '<div><span class="brand-mark"></span><p>Muse is covered</p><small>Tap twice to come back</small></div>';
+  document.body.appendChild(c);
+  c.addEventListener('dblclick', () => c.remove());
+  let t = 0; c.addEventListener('pointerup', () => { const now = Date.now(); if (now - t < 350) c.remove(); t = now; });
+}
+{ let t = 0; $('#scope-title').addEventListener('pointerup', () => { const now = Date.now(); if (now - t < 350) quickLock(); t = now; }); }
+const WHATS_NEW = ['n2', [
+  '⌕ Search every message, offline', '📖 A new reader with bubbles and a year slider', '★ Save messages with notes and collections',
+  '🗓 Year in review', '✨ Firsts, milestones and inside jokes on each person', '🙈 Hide single messages', '☝ Fingerprint unlock and small updates on the phone',
+]];
+function whatsNew() {
+  if (local.get('seenNew', '') === WHATS_NEW[0]) return;
+  local.set('seenNew', WHATS_NEW[0]);
+  const c = document.createElement('div'); c.className = 'whatsnew';
+  c.innerHTML = `<b>What’s new in Muse</b><ul>${WHATS_NEW[1].map(x => `<li>${esc(x)}</li>`).join('')}</ul><button class="btn primary">Got it</button>`;
+  document.body.appendChild(c);
+  c.querySelector('button').onclick = () => c.remove();
+}
+
 /* ------------------------------------------------------------------ boot */
 store.load().then(() => {
   // Night is the default look; earlier picks from the style preview are reset once
   if (POCKET) document.body.classList.add('pocket');
   if (store.get('lookVersion') !== 2) { store.set('lookVersion', 2); store.set('style', 'night'); }
   setStyle(store.get('style', 'night'), false);
+  applyTextSize();
   applyRenames();
   applyExclusions();
+  applyHidden();
   peopleBar();
   Saved.refreshCount();
   try { const t = sessionStorage.getItem('muse.toast'); if (t) { sessionStorage.removeItem('muse.toast'); setTimeout(() => toast(t), 400); } } catch { /* no storage */ }
@@ -2538,6 +2775,6 @@ store.load().then(() => {
   } catch { /* no storage */ }
   route();
   const covered = Cover.boot();
-  if (!covered && !store.get('seenStory', false)) Story.open(allScope());
+  if (!covered && !store.get('seenStory', false)) { local.set('seenNew', WHATS_NEW[0]); Story.open(allScope()); } else setTimeout(whatsNew, 900);
 });
 })();

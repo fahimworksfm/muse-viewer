@@ -1,5 +1,5 @@
 /* Muse Pocket helper: serves Muse's data and photos by decrypting them from the stored file, on this phone. */
-const SHELL_CACHE = 'muse-shell-v3';
+const SHELL_CACHE = 'muse-shell-v4';
 const SHELL = ['./', 'index.html', 'pocket.js', 'app.js', 'style.css', 'scenes.js', 'vendor/three.webgpu.min.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png'];
 let state = null;            // { encKey, macKey, index } — only in memory
 let waiting = [];            // fetches waiting for keys after a restart
