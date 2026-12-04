@@ -44,6 +44,7 @@ const initials = n => /^[\d\s()+.,-]+$/.test(n) ? '☎' : (n.match(/\p{L}|\d/gu)
 const hourLabel = h => new Date(Date.UTC(2000, 0, 1, h)).toLocaleTimeString(undefined, { timeZone: 'UTC', hour: 'numeric' });
 const SEASONS = ['Winter', 'Winter', 'Spring', 'Spring', 'Spring', 'Summer', 'Summer', 'Summer', 'Autumn', 'Autumn', 'Autumn', 'Winter'];
 function lowerBound(M, t) { let lo = 0, hi = M.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (M[mid][T] < t) lo = mid + 1; else hi = mid; } return lo; }
+window.MUSE_TOAST = m => toast(m);
 function toast(msg) { const el = $('#toast'); el.textContent = msg; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 2400); }
 function seeded(i) { const x = Math.sin(i * 9301 + 49297) * 233280; return x - Math.floor(x); }
 const mondayOf = t => { const d = dateOf(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - ((d.getUTCDay() + 6) % 7)) / 1000; };
@@ -241,7 +242,8 @@ function renderLightbox() {
     <p><button class="btn ghost" data-context="${tm.m}" data-sc="${tsc.id}">Read more around this</button></p>`;
   $('#hl-row', lb)?.scrollIntoView({ block: 'center' });
 }
-function openContext(sc, i) {
+function openContext(sc, i) { Reader.open(sc, i); }
+function openContextOld(sc, i) {
   const [tsc, li] = msgCtx(sc, i);
   lb.classList.add('on', 'no-media'); lb.setAttribute('aria-hidden', 'false');
   $('#lb-stage').innerHTML = '';
@@ -390,6 +392,10 @@ window.addEventListener('hashchange', () => { if (current.view) route(); });
 const goScope = (id, view = 'timeline') => { location.hash = `${id}/${view}`; scrollTo(0, 0); };
 document.addEventListener('keydown', e => {
   if (Story.on) return Story.key(e);
+  if (Sheet.on) { if (e.key === 'Escape') Sheet.close(); return; }
+  if (!lb.classList.contains('on') && Reader.on) { if (e.key === 'Escape') Reader.close(); return; }
+  if (Search.on) { if (e.key === 'Escape') Search.close(); return; }
+  if ((e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) || (e.key === 'k' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); Search.open({ k: SC && SC.kind === 'thread' ? SC.k : -1 }); return; }
   if (lb.classList.contains('on')) {
     if (e.key === 'Escape') closeLightbox();
     if (e.key === 'ArrowLeft') $('.lb-prev', lb).click();
@@ -1023,7 +1029,7 @@ views.timeline = {
         </div>
       </details>`;
     $('details.insights').addEventListener('toggle', e => store.set('insightsOpen', e.target.open));
-    $('#pt-read').onclick = () => readAll(sc);
+    $('#pt-read').onclick = () => Reader.open(sc);
     $('#pt-more').onclick = e => {
       const t = sc.th, prot = (t.convos || []).some(c => c.protected);
       openMenu(e.currentTarget, [
@@ -1031,6 +1037,8 @@ views.timeline = {
         POCKET ? null : ['🔗 Merge with…', () => openMergePicker(sc)],
         !POCKET && (t.convos || []).length > 1 ? ['✂️ Split…', () => openSplit(sc)] : null,
         ['▶ Play their story', () => Story.open(sc)],
+        ['🗓 Year in review', () => Review.pick(sc, $('#pt-more'))],
+        ['📋 Review all messages (keep / rename / remove)', () => readAll(sc)],
         ...(t.convos || []).filter(c => c.handle && c.source === 'instagram' && !c.solo)
           .map(c => [`@${c.handle} on Instagram ↗`, () => window.open(`https://www.instagram.com/${encodeURIComponent(c.handle)}/`, '_blank', 'noopener')]),
         prot || POCKET ? null : ['🗑 Remove from Muse', () => removePerson(sc), 'danger'],
@@ -1670,14 +1678,14 @@ const Story = (() => {
   }
   function next() { if (i < cards.length - 1) { i++; render(); } }
   function prev() { if (i > 0) { i--; render(); } }
-  function open(sc = SC) {
+  function open(sc = SC, custom = null) {
     api.sc = sc;
-    cards = sc.kind === 'all' ? everyoneCards() : personCards(sc); i = 0; paused = false;
+    cards = custom || (sc.kind === 'all' ? everyoneCards() : personCards(sc)); i = 0; paused = false;
     bars.innerHTML = cards.map(() => '<i><b></b></i>').join('');
     el.classList.add('on'); el.setAttribute('aria-hidden', 'false'); api.on = true;
     document.body.style.overflow = 'hidden';
     render(); cancelAnimationFrame(raf); raf = requestAnimationFrame(tick);
-    store.set('seenStory', true);
+    if (!custom) store.set('seenStory', true);
   }
   function close(go) {
     el.classList.remove('on'); el.setAttribute('aria-hidden', 'true'); api.on = false;
@@ -1710,6 +1718,9 @@ const Story = (() => {
   return api;
 })();
 $('#open-story').onclick = () => Story.open();
+$('#open-search').onclick = () => Search.open({ k: SC && SC.kind === 'thread' ? SC.k : -1 });
+$('#tool-saved').onclick = () => { document.body.classList.remove('side-open'); Saved.open(); };
+$('#tool-review').onclick = e => Review.pick(SC, e.currentTarget);
 
 /* ------------------------------------------------------------------ this device's own choices (not synced to the Mac) */
 const local = {
@@ -1719,6 +1730,454 @@ const local = {
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const loadScenes = () => (loadScenes.p ||= import('./scenes.js'));
+
+/* ------------------------------------------------------------------ small helpers for search, saving and reading */
+const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+const hashText = s => { let h = 2166136261; s = String(s || ''); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function markTerms(html, terms) {
+  if (!terms || !terms.length) return html;
+  const re = new RegExp(`(<[^>]+>)|(${terms.map(reEsc).join('|')})`, 'gi');
+  return html.replace(re, (m, tag) => tag ? tag : `<mark>${m}</mark>`);
+}
+function snippet(text, terms, len = 150) {
+  const t = String(text || ''); if (t.length <= len || !terms?.length) return t.length > len ? t.slice(0, len) + '…' : t;
+  const f = fold(t); let at = -1;
+  for (const w of terms) { const k = f.indexOf(fold(w)); if (k >= 0 && (at < 0 || k < at)) at = k; }
+  if (at < 0) return t.slice(0, len) + '…';
+  const a = Math.max(0, at - Math.floor(len / 3));
+  return (a ? '…' : '') + t.slice(a, a + len) + (a + len < t.length ? '…' : '');
+}
+/* a bottom sheet for small forms (save a message, notes) */
+const Sheet = (() => {
+  const el = document.createElement('div'); el.className = 'sheet'; el.hidden = true;
+  el.innerHTML = '<div class="sheet-scrim" data-sclose></div><div class="sheet-panel" role="dialog" aria-modal="true"></div>';
+  document.body.appendChild(el);
+  el.addEventListener('click', e => { if (e.target.closest('[data-sclose]')) close(); });
+  function open(html) { $('.sheet-panel', el).innerHTML = html; el.hidden = false; requestAnimationFrame(() => el.classList.add('on')); return $('.sheet-panel', el); }
+  function close() { el.classList.remove('on'); setTimeout(() => { el.hidden = true; }, 200); }
+  return { open, close, get on() { return !el.hidden; } };
+})();
+
+/* ------------------------------------------------------------------ bookmarks: starred messages, notes, collections
+   A saved message is found again by its time, sender side and text, so it survives rebuilds, renames and merges. */
+const Saved = (() => {
+  const list = () => store.get('bookmarks', []);
+  const put = arr => { store.set('bookmarks', arr); refreshCount(); };
+  const keyOf = (k, i) => { const m = TH[k].messages[i]; return `${m[T]}|${m[WHO] === 1 ? 1 : 0}|${hashText(m[TXT])}`; };
+  const cache = new Map();
+  function resolve(key) {
+    if (cache.has(key)) return cache.get(key);
+    const [t, me, h] = key.split('|'); let hit = null;
+    for (let k = 0; k < TH.length && !hit; k++) {
+      const M = TH[k].messages;
+      for (let i = lowerBound(M, +t); i < M.length && M[i][T] === +t; i++)
+        if ((M[i][WHO] === 1 ? '1' : '0') === me && hashText(M[i][TXT]) === h) { hit = [k, i]; break; }
+    }
+    cache.set(key, hit); return hit;
+  }
+  const find = (k, i) => list().find(b => b.k === keyOf(k, i));
+  const collections = () => [...new Set(list().flatMap(b => b.c || []))].sort((a, b) => a.localeCompare(b));
+  function refreshCount() { const n = list().length, b = $('#tool-saved b'); if (b) b.textContent = n ? num(n) : ''; }
+
+  function edit(k, i, after) {
+    const m = TH[k].messages[i], cur = find(k, i), cols = collections();
+    const chosen = new Set(cur?.c || []);
+    const p = Sheet.open(`
+      <div class="kicker">${cur ? 'Saved' : 'Save this message'} · ${esc(m[WHO] === 1 ? ME : TH[k].name)} · ${fDate(m[T])}</div>
+      <p class="sheet-quote">${esc(snippet(m[TXT] || (m[ATT] >= 0 ? TH[k].media[m[ATT]].ty : m[KIND]), null, 220))}</p>
+      <label class="sheet-label">Collections</label>
+      <div class="chips sheet-cols">${cols.map(c => `<button class="chip${chosen.has(c) ? ' on' : ''}" data-col="${esc(c)}">${esc(c)}</button>`).join('')}
+        <span class="sheet-new"><input placeholder="New collection…" maxlength="40"><button class="chip" data-addcol>+ Add</button></span></div>
+      <label class="sheet-label">Private note</label>
+      <textarea class="sheet-note" rows="3" placeholder="Why this one matters (optional)">${esc(cur?.n || '')}</textarea>
+      <div class="sheet-actions">${cur ? '<button class="btn danger" data-unsave>Remove</button>' : ''}<span style="flex:1"></span><button class="btn" data-sclose>Cancel</button><button class="btn primary" data-save>${cur ? 'Done' : '★ Save'}</button></div>`);
+    p.onclick = e => {
+      const c = e.target.closest('[data-col]');
+      if (c) { c.classList.toggle('on'); c.classList.contains('on') ? chosen.add(c.dataset.col) : chosen.delete(c.dataset.col); }
+      if (e.target.closest('[data-addcol]')) {
+        const inp = $('.sheet-new input', p), v = inp.value.trim(); if (!v) return;
+        chosen.add(v); inp.value = '';
+        if (!$$('[data-col]', p).some(b => b.dataset.col === v)) $('.sheet-new', p).insertAdjacentHTML('beforebegin', `<button class="chip on" data-col="${esc(v)}">${esc(v)}</button>`);
+      }
+      if (e.target.closest('[data-save]')) {
+        const arr = list().filter(b => b.k !== keyOf(k, i));
+        arr.unshift({ k: keyOf(k, i), c: [...chosen], n: $('.sheet-note', p).value.trim(), at: Date.now(), x: (m[TXT] || '').slice(0, 300), nm: TH[k].name, me: m[WHO] === 1 ? 1 : 0 });
+        put(arr); Sheet.close(); toast('Saved ★'); after && after();
+      }
+      if (e.target.closest('[data-unsave]')) { put(list().filter(b => b.k !== keyOf(k, i))); Sheet.close(); toast('Removed from Saved'); after && after(); }
+    };
+    $('.sheet-new input', p).onkeydown = e => { if (e.key === 'Enter') $('[data-addcol]', p).click(); };
+  }
+
+  function open(filter = '') {
+    const all = list(), cols = collections();
+    const shown = filter ? all.filter(b => (b.c || []).includes(filter)) : all;
+    const rows = shown.map(b => {
+      const hit = resolve(b.k), t = +b.k.split('|')[0];
+      const name = hit ? TH[hit[0]].name : b.nm, col = hit ? TH[hit[0]].color : 'var(--ink-3)';
+      const who = b.me ? ME : name;
+      return `<div class="saved-item${hit ? '' : ' gone'}" data-bk="${esc(b.k)}">
+        <div class="saved-meta"><i style="background:${col}"></i><b>${esc(who)}</b>${b.me ? ` <span class="faint">→ ${esc(name)}</span>` : ''}<span class="faint"> · ${fDate(t)}</span></div>
+        <p>${esc(snippet(hit ? TH[hit[0]].messages[hit[1]][TXT] || b.x : b.x, null, 260)) || '<em class="faint">a photo or attachment</em>'}</p>
+        ${b.n ? `<p class="saved-note">📝 ${esc(b.n)}</p>` : ''}
+        <div class="saved-foot">${(b.c || []).map(c => `<span class="chip sm">${esc(c)}</span>`).join('')}<span style="flex:1"></span>
+          ${hit ? '<button class="chip" data-bopen>Open</button><button class="chip" data-bedit>Edit</button>' : '<span class="faint">no longer in Muse</span><button class="chip" data-bdel>Remove</button>'}</div></div>`;
+    }).join('');
+    openDrawer(`<div class="kicker">Saved</div><h2>${num(all.length)} saved message${all.length === 1 ? '' : 's'}</h2>
+      <p class="muted" style="margin:0 0 12px">Tap a message while reading to save it, add a note, or put it in a collection.${POCKET ? ' Saved on this phone.' : ''}</p>
+      ${cols.length ? `<div class="chips" style="margin-bottom:14px"><button class="chip${filter ? '' : ' on'}" data-bcol="">All</button>${cols.map(c => `<button class="chip${filter === c ? ' on' : ''}" data-bcol="${esc(c)}">${esc(c)} <span class="faint">${all.filter(b => (b.c || []).includes(c)).length}</span></button>`).join('')}</div>` : ''}
+      ${rows || '<div class="empty">Nothing saved yet. Open a conversation and tap any message.</div>'}`);
+    const body = $('#drawer-body');
+    body.onclick = e => {
+      const c = e.target.closest('[data-bcol]'); if (c) return open(c.dataset.bcol);
+      const it = e.target.closest('[data-bk]'); if (!it) return;
+      const hit = resolve(it.dataset.bk);
+      if (e.target.closest('[data-bopen]') && hit) { closeDrawer(true); Reader.open(threadScope(hit[0]), hit[1]); }
+      if (e.target.closest('[data-bedit]') && hit) edit(hit[0], hit[1], () => open(filter));
+      if (e.target.closest('[data-bdel]')) { put(list().filter(b => b.k !== it.dataset.bk)); open(filter); }
+    };
+  }
+  return { find, edit, open, refreshCount, keyOf, resolve, list };
+})();
+
+/* ------------------------------------------------------------------ the reader: a conversation as chat bubbles, with a year scrubber */
+const Reader = (() => {
+  const el = document.createElement('div'); el.className = 'reader'; el.id = 'reader'; el.hidden = true;
+  el.innerHTML = `
+    <header class="rd-top">
+      <button class="icon-btn" data-rclose aria-label="Back">←</button>
+      <span class="avatar sm rd-av"></span>
+      <div class="rd-title"><b></b><small></small></div>
+      <button class="icon-btn" data-rsearch aria-label="Search this conversation"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></button>
+      <button class="icon-btn" data-rmore aria-label="More">⋯</button>
+    </header>
+    <div class="rd-body"><div class="rd-list"></div></div>
+    <div class="rd-scrub" aria-label="Jump through time"><div class="rd-years"></div><div class="rd-thumb"></div><div class="rd-pop"></div></div>`;
+  document.body.appendChild(el);
+  const body = $('.rd-body', el), list = $('.rd-list', el), scrub = $('.rd-scrub', el), thumbEl = $('.rd-thumb', el), pop = $('.rd-pop', el);
+  let sc = null, lo = 0, hi = -1, hl = -1, terms = [], ticking = false, saved = new Set();
+  const CHUNK = 160, MAXROWS = 1000;
+  const mine = m => m[WHO] === 1;
+
+  function row(i) { return seps(i) + bubble(i); }
+  function seps(i) {
+    const M = sc.M, m = M[i], p = i > 0 ? M[i - 1] : null;
+    let out = '';
+    if (!p || dayKey(p[T]) !== dayKey(m[T])) out += `<div class="rd-day" data-i="${i}"><span>${fLong(m[T])}</span></div>`;
+    if (sc.sources.length > 1 && p && p[SRC] !== m[SRC] && dayKey(p[T]) === dayKey(m[T])) {
+      const sn = SOURCES[m[SRC]] || 'whatsapp'; out += `<div class="rd-switch" data-i="${i}">continued on ${SRC_LABEL[sn]}</div>`;
+    }
+    return out;
+  }
+  function bubble(i) {
+    const M = sc.M, m = M[i], p = i > 0 ? M[i - 1] : null, out = '';
+    if (m[KIND] === 'deleted' || m[KIND] === 'omitted' || m[KIND] === 'call') return out + `<div class="rd-sys" data-i="${i}">${m[KIND] === 'call' ? '📞 ' : ''}${esc(m[TXT])} · ${fTime(m[T])}</div>`;
+    const cont = p && p[WHO] === m[WHO] && m[T] - p[T] < 300 && dayKey(p[T]) === dayKey(m[T]) && p[KIND] !== 'call';
+    let inner = '';
+    if (m[ATT] >= 0) {
+      const x = sc.MED[m[ATT]], at = `data-sc="${sc.id}"`;
+      if (VISUAL.has(x.ty) && (x.th || x.ty === 'photo' || x.ty === 'sticker')) inner += `<img class="bb-img${x.ty === 'sticker' ? ' sticker' : ''}" src="${thumb(x)}" loading="lazy" alt="" data-media="${m[ATT]}" ${at}>`;
+      else inner += mediaInline(sc, m[ATT]);
+    }
+    if (m[TXT] && !(m[ATT] >= 0 && /^<.*>$/.test(m[TXT]))) inner += `<span class="bb-t">${markTerms(linkify(m[TXT]), terms)}</span>`;
+    const sn = SOURCES[m[SRC]] || 'whatsapp';
+    const meta = `<span class="bb-meta">${saved.has(i) ? '<span class="bb-star">★</span>' : ''}${sc.sources.length > 1 ? `<span class="src-dot ${sn}">${SRC_SHORT[sn]}</span>` : ''}${fTime(m[T])}</span>`;
+    const label = m[LABEL] && !mine(m) && !cont ? `<span class="bb-who" style="color:${colOf(sc, m[WHO])}">${esc(m[LABEL])}</span>` : '';
+    return out + `<div class="bb ${mine(m) ? 'me' : 'them'}${cont ? ' cont' : ''}${i === hl ? ' hl' : ''}" data-i="${i}"><div class="bb-in">${label}${inner}${meta}</div></div>`;
+  }
+  const rows = (a, b) => { let s = ''; for (let i = a; i <= b; i++) s += row(i); return s; };
+
+  function jump(i, center = true) {
+    const n = sc.M.length; i = Math.max(0, Math.min(n - 1, i));
+    lo = Math.max(0, i - CHUNK); hi = Math.min(n - 1, i + CHUNK);
+    list.innerHTML = rows(lo, hi);
+    const r = list.querySelector(`.bb[data-i="${i}"], .rd-sys[data-i="${i}"]`) || list.querySelector(`[data-i="${i}"]`);
+    if (r) body.scrollTop = r.offsetTop - (center ? body.clientHeight / 2 - r.offsetHeight / 2 : 8);
+    sync();
+  }
+  function grow() {
+    ticking = false;
+    const n = sc.M.length;
+    if (body.scrollTop < 900 && lo > 0) {
+      const a = Math.max(0, lo - CHUNK), h0 = body.scrollHeight;
+      list.insertAdjacentHTML('afterbegin', rows(a, lo - 1)); lo = a;
+      body.scrollTop += body.scrollHeight - h0;
+    }
+    if (body.scrollHeight - body.scrollTop - body.clientHeight < 900 && hi < n - 1) {
+      const b = Math.min(n - 1, hi + CHUNK); list.insertAdjacentHTML('beforeend', rows(hi + 1, b)); hi = b;
+    }
+    if (hi - lo > MAXROWS) { // keep the page light: drop the far side
+      const first = firstVisible(), cutTop = first - lo > hi - first;
+      if (cutTop) { const to = first - CHUNK * 2, h0 = body.scrollHeight; $$('[data-i]', list).forEach(x => { if (+x.dataset.i < to) x.remove(); }); lo = to; body.scrollTop -= h0 - body.scrollHeight; }
+      else { const to = first + CHUNK * 2; $$('[data-i]', list).forEach(x => { if (+x.dataset.i > to) x.remove(); }); hi = to; }
+    }
+    sync();
+  }
+  function firstVisible() {
+    const r = body.getBoundingClientRect(), x = document.elementFromPoint(r.left + r.width / 2, r.top + 40);
+    const d = x && x.closest('[data-i]'); return d ? +d.dataset.i : lo;
+  }
+  function sync() {
+    const n = sc.M.length, i = firstVisible();
+    thumbEl.style.top = `${(n > 1 ? i / (n - 1) : 0) * 100}%`;
+    try { local.set('read.' + sc.cid, String(i)); } catch { /* ignore */ }
+  }
+  body.addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(grow); } }, { passive: true });
+
+  // the scrubber: drag down the right edge to travel through the years
+  let dragging = false, lastJump = 0;
+  const fracAt = y => { const r = scrub.getBoundingClientRect(); return Math.max(0, Math.min(1, (y - r.top) / r.height)); };
+  function scrubTo(y, final) {
+    const n = sc.M.length, i = Math.round(fracAt(y) * (n - 1));
+    pop.textContent = fmt(sc.M[i][T], { month: 'short', year: 'numeric' }); pop.style.top = `${fracAt(y) * 100}%`; thumbEl.style.top = pop.style.top;
+    if (final || performance.now() - lastJump > 140) { lastJump = performance.now(); jump(i, false); }
+  }
+  scrub.addEventListener('pointerdown', e => { dragging = true; scrub.setPointerCapture(e.pointerId); scrub.classList.add('on'); scrubTo(e.clientY); });
+  scrub.addEventListener('pointermove', e => { if (dragging) scrubTo(e.clientY); });
+  scrub.addEventListener('pointerup', e => { if (!dragging) return; dragging = false; scrub.classList.remove('on'); scrubTo(e.clientY, true); });
+
+  function years() {
+    const M = sc.M, n = M.length, y0 = dateOf(M[0][T]).getUTCFullYear(), y1 = dateOf(M[n - 1][T]).getUTCFullYear();
+    let html = '', last = -1;
+    for (let y = y0; y <= y1; y++) {
+      const f = lowerBound(M, Date.UTC(y, 0, 1) / 1000) / Math.max(1, n - 1);
+      if (f > 1) continue;
+      html += `<span style="top:${f * 100}%" class="${f - last < 0.045 ? 'tick-only' : ''}">${String(y).slice(2)}</span>`;
+      if (f - last >= 0.045) last = f;
+    }
+    $('.rd-years', el).innerHTML = html;
+  }
+
+  function open(scope, i = null, opts = {}) {
+    let s = scope, idx = i;
+    if (scope.kind === 'all' && i != null) [s, idx] = msgCtx(scope, i);
+    if (s.kind === 'all') return;
+    sc = s; terms = opts.terms || []; hl = idx ?? -1;
+    saved = new Set(); Saved.list().forEach(b => { const h = Saved.resolve(b.k); if (h && h[0] === sc.k) saved.add(h[1]); });
+    closeLightbox();
+    $('.rd-av', el).style.background = sc.COLORS[0]; $('.rd-av', el).textContent = initials(sc.name);
+    $('.rd-title b', el).textContent = sc.name;
+    $('.rd-title small', el).textContent = `${fDate(sc.M[0][T])} – ${fDate(sc.M.at(-1)[T])} · ${num(sc.M.length)} messages`;
+    el.hidden = false; document.body.classList.add('reading');
+    years();
+    if (idx == null) idx = +local.get('read.' + sc.cid, '0') || 0;
+    requestAnimationFrame(() => jump(idx, hl >= 0));
+    if (hl >= 0) setTimeout(() => { const r = list.querySelector('.bb.hl'); r && r.classList.add('flash'); }, 60);
+  }
+  function close() { el.hidden = true; document.body.classList.remove('reading'); Player.stop(); }
+
+  el.addEventListener('click', e => {
+    if (e.target.closest('[data-rclose]')) return close();
+    if (e.target.closest('[data-rsearch]')) return Search.open({ k: sc.k });
+    if (e.target.closest('[data-rmore]')) return openMenu(e.target.closest('[data-rmore]'), [
+      ['⏮ First message', () => jump(0, false)],
+      ['⏭ Latest message', () => jump(sc.M.length - 1)],
+      ['★ Saved messages', () => { close(); Saved.open(); }],
+      ['🗓 Year in review', () => Review.pick(sc, e.target.closest('[data-rmore]'))],
+      ['▶ Play their story', () => { close(); Story.open(sc); }],
+    ]);
+    if (e.target.closest('[data-media],[data-voice],a,button')) return;
+    const b = e.target.closest('.bb, .rd-sys'); if (!b) return;
+    const i = +b.dataset.i, m = sc.M[i];
+    const isSaved = saved.has(i);
+    const p = Sheet.open(`<div class="kicker">${esc(mine(m) ? ME : sc.name)} · ${fLong(m[T])} · ${fTime(m[T])}</div>
+      ${m[TXT] ? `<p class="sheet-quote">${esc(snippet(m[TXT], null, 260))}</p>` : ''}
+      <div class="sheet-list">
+        <button data-a="save">${isSaved ? '★ Edit saved message' : '☆ Save, add a note or collection'}</button>
+        ${m[TXT] ? '<button data-a="copy">⧉ Copy text</button>' : ''}
+        <button data-a="day">🗓 Everything from that day</button>
+        <button data-sclose>Cancel</button></div>`);
+    p.onclick = ev => {
+      const a = ev.target.closest('[data-a]')?.dataset.a; if (!a) return;
+      if (a === 'save') Saved.edit(sc.k, i, () => { const h = new Set(); Saved.list().forEach(x => { const r = Saved.resolve(x.k); if (r && r[0] === sc.k) h.add(r[1]); }); saved = h; const r = list.querySelector(`.bb[data-i="${i}"]`); if (r) r.outerHTML = bubble(i); });
+      if (a === 'copy') { navigator.clipboard?.writeText(m[TXT]).then(() => toast('Copied'), () => toast('Couldn’t copy')); Sheet.close(); }
+      if (a === 'day') { Sheet.close(); close(); openDay(sc, dayKey(m[T])); }
+    };
+  });
+  return { open, close, get on() { return !el.hidden; } };
+})();
+
+/* ------------------------------------------------------------------ search: every message, every app, offline */
+const Search = (() => {
+  const el = document.createElement('div'); el.className = 'search'; el.id = 'search'; el.hidden = true;
+  el.innerHTML = `
+    <div class="sr-panel">
+      <div class="sr-top"><span class="sr-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></span><input id="sr-q" type="search" placeholder="Search every message…" autocomplete="off" enterkeyhint="search"><button class="icon-btn" data-srclose aria-label="Close">✕</button></div>
+      <div class="sr-filters">
+        <div class="chips sr-scope"></div>
+        <div class="chips sr-type">${[['all', 'All'], ['text', 'Messages'], ['photo', 'Photos'], ['link', 'Links'], ['voice', 'Voice'], ['call', 'Calls']].map(([k, l]) => `<button class="chip${k === 'all' ? ' on' : ''}" data-ty="${k}">${l}</button>`).join('')}</div>
+        <div class="sr-row"><select class="sr-year" aria-label="Year"></select><button class="chip sr-sort" data-sort>Newest first</button><label class="sr-date">Go to a day <input type="date"></label></div>
+      </div>
+      <div class="sr-res"></div>
+    </div>`;
+  document.body.appendChild(el);
+  const q = $('#sr-q', el), res = $('.sr-res', el);
+  let NORM = null, k = -1, ty = 'all', year = '', newest = true, timer = 0, expanded = new Set();
+
+  function index() { if (!NORM) NORM = allScope().M.map(m => fold(m[TXT])); return NORM; }
+  function parse(s) {
+    const terms = []; s.replace(/"([^"]+)"|(\S+)/g, (_, ph, w) => { const t = fold(ph || w).trim(); if (t) terms.push(t); });
+    return terms;
+  }
+  function typeOk(A, m) {
+    if (ty === 'all') return true;
+    if (ty === 'text') return m[KIND] === 'text';
+    if (ty === 'call') return m[KIND] === 'call';
+    if (ty === 'link') return /https?:\/\//.test(m[TXT] || '');
+    if (m[ATT] < 0) return false;
+    const x = A.MED[m[ATT]]; return ty === 'photo' ? VISUAL.has(x.ty) : x.ty === 'audio';
+  }
+  function run() {
+    const A = allScope(), terms = parse(q.value), N = index();
+    if (!terms.length && ty === 'all') { res.innerHTML = tips(); return; }
+    let a = 0, b = A.M.length - 1;
+    if (year) { a = lowerBound(A.M, Date.UTC(+year, 0, 1) / 1000); b = lowerBound(A.M, Date.UTC(+year + 1, 0, 1) / 1000) - 1; }
+    const hits = [];
+    outer: for (let i = a; i <= b; i++) {
+      const m = A.M[i];
+      if (k >= 0 && m[THR] !== k) continue;
+      for (const t of terms) if (!N[i].includes(t)) continue outer;
+      if (!typeOk(A, m)) continue;
+      hits.push(i);
+    }
+    if (newest) hits.reverse();
+    if (!hits.length) { res.innerHTML = `<div class="empty">Nothing found${terms.length ? ` for “${esc(q.value.trim())}”` : ''}.${year || k >= 0 || ty !== 'all' ? ' Try fewer filters.' : ''}</div>`; return; }
+    const groups = new Map(); hits.forEach(i => { const t = A.M[i][THR]; (groups.get(t) || groups.set(t, []).get(t)).push(i); });
+    const order = [...groups.entries()].sort((x, y) => y[1].length - x[1].length);
+    const per = k >= 0 ? 300 : 4;
+    res.innerHTML = `<p class="sr-sum">${num(hits.length)} result${hits.length === 1 ? '' : 's'}${k < 0 ? ` with ${num(groups.size)} ${groups.size === 1 ? 'person' : 'people'}` : ''}</p>` +
+      order.slice(0, 60).map(([t, arr]) => {
+        const th = TH[t], lim = expanded.has(t) ? 300 : per;
+        return `<section class="sr-group"><header><span class="avatar sm" style="background:${th.color}">${esc(initials(th.name))}</span><b>${esc(th.name)}</b><span class="faint">${num(arr.length)}</span></header>
+          ${arr.slice(0, lim).map(i => hit(A, i, terms)).join('')}
+          ${arr.length > lim ? `<button class="chip sr-more" data-more="${t}">Show ${arr.length - lim > 296 ? 'more' : `all ${num(arr.length)}`}</button>` : ''}</section>`;
+      }).join('') + (order.length > 60 ? `<p class="faint">+ ${order.length - 60} more people. Narrow your search to see them.</p>` : '');
+  }
+  function hit(A, i, terms) {
+    const m = A.M[i], th = TH[m[THR]], me = m[WHO] === 0;
+    const x = m[ATT] >= 0 ? A.MED[m[ATT]] : null;
+    const pic = x && VISUAL.has(x.ty) && (x.th || x.ty === 'photo') ? `<img src="${thumb(x)}" loading="lazy" alt="">` : '';
+    const txt = m[TXT] ? markTerms(esc(snippet(m[TXT], terms)), terms) : `<em class="faint">${x ? esc(x.ty) : esc(m[KIND])}</em>`;
+    return `<button class="sr-hit" data-i="${i}">${pic}<span><span class="sr-meta"><b style="color:${me ? ME_COLOR : th.color}">${esc(me ? ME : th.name)}</b> · ${fDate(m[T])} · ${fTime(m[T])}</span><span class="sr-txt">${txt}</span></span></button>`;
+  }
+  function tips() {
+    const recent = JSON.parse(local.get('recentSearches', '[]'));
+    return `<div class="sr-tips">${recent.length ? `<div class="kicker">Recent</div><div class="chips">${recent.map(r => `<button class="chip" data-recent="${esc(r)}">${esc(r)}</button>`).join('')}</div>` : ''}
+      <div class="kicker" style="margin-top:14px">Tips</div>
+      <p class="faint">Type any words: every one must appear. Put a phrase in quotes for an exact match, like <b>"see you soon"</b>. Use the chips for photos, links, voice notes or calls, or pick a year. Works offline.</p></div>`;
+  }
+  function remember() {
+    const v = q.value.trim(); if (v.length < 2) return;
+    const r = JSON.parse(local.get('recentSearches', '[]')).filter(x => x !== v); r.unshift(v); local.set('recentSearches', JSON.stringify(r.slice(0, 8)));
+  }
+  function scopeChips() {
+    $('.sr-scope', el).innerHTML = `<button class="chip${k < 0 ? ' on' : ''}" data-k="-1">Everyone</button>` +
+      (k >= 0 || (SC && SC.kind === 'thread') ? (() => { const kk = k >= 0 ? k : SC.k; return `<button class="chip${k === kk ? ' on' : ''}" data-k="${kk}">${esc(TH[kk].name)}</button>`; })() : '');
+  }
+  function open(opts = {}) {
+    k = opts.k != null ? opts.k : -1; expanded = new Set();
+    const A = allScope();
+    if (!A.M.length) return;
+    const y0 = dateOf(A.M[0][T]).getUTCFullYear(), y1 = dateOf(A.M.at(-1)[T]).getUTCFullYear();
+    $('.sr-year', el).innerHTML = '<option value="">All years</option>' + Array.from({ length: y1 - y0 + 1 }, (_, j) => y1 - j).map(y => `<option${String(y) === year ? ' selected' : ''}>${y}</option>`).join('');
+    scopeChips();
+    el.hidden = false; document.body.classList.add('searching');
+    setTimeout(() => { q.focus(); q.select(); }, 30);
+    run();
+  }
+  function close() { el.hidden = true; document.body.classList.remove('searching'); }
+  q.addEventListener('input', () => { clearTimeout(timer); expanded = new Set(); timer = setTimeout(run, 160); });
+  q.addEventListener('keydown', e => { if (e.key === 'Enter') { remember(); q.blur(); } });
+  $('.sr-year', el).onchange = e => { year = e.target.value; run(); };
+  $('input[type=date]', el).onchange = e => {
+    const key = e.target.value; if (!key) return;
+    const sc = k >= 0 ? threadScope(k) : allScope(), M = sc.M;
+    let i = lowerBound(M, dayT(key)); if (i >= M.length) i = M.length - 1;
+    const j = i > 0 && Math.abs(M[i - 1][T] - dayT(key)) < Math.abs(M[i][T] - dayT(key)) ? i - 1 : i;
+    const day = dayKey(M[j][T]);
+    if (day !== key) toast(`Nothing on that day, showing ${fDate(M[j][T])}`);
+    close(); openDay(sc, day);
+  };
+  el.addEventListener('click', e => {
+    if (e.target === el || e.target.closest('[data-srclose]')) return close();
+    const s = e.target.closest('[data-k]'); if (s) { k = +s.dataset.k; expanded = new Set(); scopeChips(); run(); return; }
+    const t = e.target.closest('[data-ty]'); if (t) { ty = t.dataset.ty; $$('[data-ty]', el).forEach(x => x.classList.toggle('on', x === t)); run(); return; }
+    if (e.target.closest('[data-sort]')) { newest = !newest; e.target.closest('[data-sort]').textContent = newest ? 'Newest first' : 'Oldest first'; run(); return; }
+    const r = e.target.closest('[data-recent]'); if (r) { q.value = r.dataset.recent; run(); return; }
+    const m = e.target.closest('[data-more]'); if (m) { expanded.add(+m.dataset.more); run(); return; }
+    const h = e.target.closest('.sr-hit'); if (h) { remember(); Reader.open(allScope(), +h.dataset.i, { terms: parse(q.value) }); }
+  });
+  return { open, close, get on() { return !el.hidden; } };
+})();
+
+/* ------------------------------------------------------------------ year in review: a recap per year, as a story */
+const Review = (() => {
+  const STOP = new Set(('the and you that for are with this have was but not just what your can all get its like out one about know when got they then there will would how too what yeah yes okay lol haha his her him she our them from were been had did has dont didnt cant wont im ill ive youre thats its thats also some more very much really want need going gonna wanna here where why who which than then into over only even still back well good time now today tomorrow yesterday ok omg see say said make made come came tell told think thought sure right let lets may might could should shall http https www com message omitted image media deleted ').split(' '));
+  const EMO = /\p{Extended_Pictographic}/gu;
+  function years(sc) { const M = sc.M; if (!M.length) return []; const a = dateOf(M[0][T]).getUTCFullYear(), b = dateOf(M.at(-1)[T]).getUTCFullYear(); return Array.from({ length: b - a + 1 }, (_, j) => b - j).filter(y => count(sc, y) > 0); }
+  const span = (sc, y) => [lowerBound(sc.M, Date.UTC(y, 0, 1) / 1000), lowerBound(sc.M, Date.UTC(y + 1, 0, 1) / 1000) - 1];
+  const count = (sc, y) => { const [a, b] = span(sc, y); return b - a + 1; };
+  function pick(sc, anchor) {
+    const ys = years(sc);
+    if (!ys.length) return toast('No messages yet');
+    setTimeout(() => openMenu(anchor || $('#tool-review'), ys.map(y => [`${y} · ${num(count(sc, y))} messages`, () => play(sc, y)])), 0); // may be opened from another menu
+  }
+  function play(sc, y) {
+    const [a, b] = span(sc, y), M = sc.M, everyone = sc.kind === 'all', n = b - a + 1;
+    const full = x => x ? fullSrc(x) : '';
+    const photos = sc.photos.filter(i => { const t = sc.MED[i].t; return t >= Date.UTC(y, 0, 1) / 1000 && t < Date.UTC(y + 1, 0, 1) / 1000; });
+    const ph = f => photos.length ? sc.MED[photos[Math.min(photos.length - 1, Math.floor(photos.length * f))]] : null;
+    const months = Array(12).fill(0), hours = Array(24).fill(0), days = new Map(), words = new Map(), emo = new Map(), per = new Map(), firstSeen = new Map();
+    let night = 0, wc = 0;
+    if (everyone) TH.forEach((t, k) => { if (t.messages.length) firstSeen.set(k, t.messages[0][T]); });
+    for (let i = a; i <= b; i++) {
+      const m = M[i], d = dateOf(m[T]);
+      months[d.getUTCMonth()]++; hours[d.getUTCHours()]++; if (d.getUTCHours() < 5) night++;
+      const dk = dayKey(m[T]); days.set(dk, (days.get(dk) || 0) + 1);
+      const who = everyone ? m[THR] : m[WHO]; per.set(who, (per.get(who) || 0) + 1);
+      const x = m[TXT]; if (!x || m[KIND] !== 'text') continue;
+      for (const e of x.match(EMO) || []) emo.set(e, (emo.get(e) || 0) + 1);
+      for (const w of fold(x).replace(/https?:\/\/\S+/g, '').match(/\p{L}[\p{L}']{2,}/gu) || []) { wc++; if (!STOP.has(w) && w.length < 20) words.set(w, (words.get(w) || 0) + 1); }
+    }
+    const prev = count(sc, y - 1), top = (mp, k = 6) => [...mp.entries()].sort((p, q) => q[1] - p[1]).slice(0, k);
+    const c = [];
+    c.push({ bg: full(ph(0.5)), hold: true, html: `<div class="eyebrow">Year in review${everyone ? '' : ' · ' + esc(sc.name)}</div><h1>${y}</h1><p>${num(n)} messages${photos.length ? ` · ${num(photos.length)} photos` : ''}</p><button class="start-btn" data-begin>Begin ▶</button>` });
+    c.push({ html: `<div class="eyebrow">In ${y}</div><div class="big">${num(n)}</div><h2>messages</h2><p>${num(wc)} words${prev ? ` · ${n >= prev ? '▲' : '▼'} ${Math.abs(Math.round((n - prev) / prev * 100))}% vs ${y - 1}` : ''}</p>` });
+    if (everyone) {
+      const ranked = top(per, 6).filter(([k]) => k !== undefined);
+      const mx = ranked[0]?.[1] || 1;
+      c.push({ html: `<div class="eyebrow">Who you talked to most in ${y}</div><div class="rank">${ranked.map(([k, v], r) => `<div><span class="rk">${r + 1}</span><span class="nm">${esc(TH[k].name)}</span><span class="bar"><i style="width:${v / mx * 100}%;background:${TH[k].color}"></i></span><span class="ct">${num(v)}</span></div>`).join('')}</div>`, ms: 8000 });
+      const fresh = [...firstSeen.entries()].filter(([, t]) => dateOf(t).getUTCFullYear() === y).map(([k]) => TH[k]);
+      if (fresh.length) c.push({ html: `<div class="eyebrow">New in ${y}</div><div class="big">${fresh.length}</div><p>${fresh.length === 1 ? 'person' : 'people'} you started talking to</p><p>${fresh.slice(0, 5).map(t => `<b style="color:${t.color}">${esc(t.name)}</b>`).join(' · ')}${fresh.length > 5 ? ' …' : ''}</p>` });
+    } else {
+      const P = sc.P, v = [per.get(0) || 0, per.get(1) || 0];
+      c.push({ html: `<div class="eyebrow">Who talked more in ${y}?</div><div class="versus">${P.map((p, s) => `<div style="box-shadow:inset 0 -4px 0 ${colOf(sc, s)}"><span>${esc(p)}</span><b>${num(v[s])}</b><span style="opacity:.75">messages</span></div>`).join('')}</div>`, ms: 7000 });
+    }
+    const mxm = Math.max(...months), bm = months.indexOf(mxm);
+    c.push({ html: `<div class="eyebrow">The loudest month</div><h2>${fMonth(`${y}-${String(bm + 1).padStart(2, '0')}`, { month: 'long' })}</h2><p>${num(mxm)} messages</p><div class="bars">${months.map((v, j) => `<i class="${j === bm ? 'pk' : ''}" style="height:${Math.max(2, v / (mxm || 1) * 100)}%"></i>`).join('')}</div>` });
+    const [bd, bdn] = top(days, 1)[0];
+    c.push({ html: `<div class="eyebrow">The busiest day</div><h2>${fLong(dayT(bd))}</h2><div class="big" style="font-size:clamp(56px,12vw,120px)">${num(bdn)}</div><p>messages in one day</p>` });
+    let streak = 0, best = 0, prevDay = null;
+    [...days.keys()].sort().forEach(d => { const t = dayT(d); streak = prevDay != null && t - prevDay === 86400 ? streak + 1 : 1; best = Math.max(best, streak); prevDay = t; });
+    c.push({ html: `<div class="eyebrow">Your rhythm</div><div class="big">${hourLabel(hours.indexOf(Math.max(...hours)))}</div><p>was the favourite hour to talk</p>${night ? `<p>${num(night)} messages after midnight 🌙</p>` : ''}${best > 2 ? `<p>Longest streak: <b>${best} days</b> in a row</p>` : ''}<p>Talked on ${num(days.size)} of ${y % 4 ? 365 : 366} days</p>` });
+    const tw = top(words, 8), te = top(emo, 6);
+    if (tw.length) c.push({ html: `<div class="eyebrow">The words of ${y}</div><div class="wordcloud">${tw.map(([w, v], j) => `<span style="font-size:${Math.round(40 - j * 3)}px">${esc(w)}</span>`).join(' ')}</div>${te.length ? `<div class="emo">${te.map(e => e[0]).join('')}</div>` : ''}`, ms: 7500 });
+    if (photos.length >= 3) {
+      const six = [0, 1, 2, 3, 4, 5].map(j => photos[Math.floor(j * photos.length / 6)]).filter((v, j, arr) => v != null && arr.indexOf(v) === j);
+      c.push({ html: `<div class="eyebrow">${y} in pictures</div><div class="collage">${six.map(i => `<img src="${thumb(sc.MED[i])}" alt="">`).join('')}</div><p>${num(photos.length)} photos and videos</p>` });
+    }
+    const firstMsg = M.slice(a, b + 1).find(m => m[KIND] === 'text' && m[TXT] && m[TXT].length > 3);
+    let lastMsg = null; for (let i = b; i >= a; i--) if (M[i][KIND] === 'text' && M[i][TXT] && M[i][TXT].length > 3) { lastMsg = M[i]; break; }
+    const nm = m => esc(everyone ? (m[WHO] === 0 ? ME : TH[m[THR]].name) : nameOf(sc, m[WHO]));
+    if (firstMsg) c.push({ html: `<div class="eyebrow">How ${y} began and ended</div><p class="quote">“${esc(firstMsg[TXT].slice(0, 140))}”<br><span style="font:500 14px var(--sans);opacity:.7">${nm(firstMsg)} · ${fDate(firstMsg[T])}</span></p>${lastMsg && lastMsg !== firstMsg ? `<p class="quote">“${esc(lastMsg[TXT].slice(0, 140))}”<br><span style="font:500 14px var(--sans);opacity:.7">${nm(lastMsg)} · ${fDate(lastMsg[T])}</span></p>` : ''}`, ms: 8500 });
+    const savedY = Saved.list().filter(x => dateOf(+x.k.split('|')[0]).getUTCFullYear() === y).length;
+    c.push({ bg: full(ph(0.9)), hold: true, html: `<h2>That was ${y}.</h2><p>${savedY ? `You saved ${savedY} message${savedY === 1 ? '' : 's'} from this year. ` : ''}Every moment of it is still here.</p><div class="story-cta">${count(sc, y - 1) ? `<button class="start-btn ghost" data-review-year="${y - 1}">◀ ${y - 1}</button>` : ''}<button class="start-btn" data-go="${sc.id}/timeline">Back to Muse</button>${count(sc, y + 1) ? `<button class="start-btn ghost" data-review-year="${y + 1}">${y + 1} ▶</button>` : ''}</div>` });
+    Story.open(sc, c);
+  }
+  $('#story-stage').addEventListener('click', e => { const b = e.target.closest('[data-review-year]'); if (b) { e.stopPropagation(); play(Story.sc || SC, +b.dataset.reviewYear); } }, true);
+  return { pick, play, years };
+})();
 
 /* ------------------------------------------------------------------ Memory Galaxy: every message is a star */
 function galaxyData(sc) {
@@ -2071,6 +2530,7 @@ store.load().then(() => {
   applyRenames();
   applyExclusions();
   peopleBar();
+  Saved.refreshCount();
   try { const t = sessionStorage.getItem('muse.toast'); if (t) { sessionStorage.removeItem('muse.toast'); setTimeout(() => toast(t), 400); } } catch { /* no storage */ }
   try {
     const g = JSON.parse(sessionStorage.getItem('muse.goto') || 'null');

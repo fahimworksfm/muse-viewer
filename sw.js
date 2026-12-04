@@ -1,5 +1,5 @@
 /* Muse Pocket helper: serves Muse's data and photos by decrypting them from the stored file, on this phone. */
-const SHELL_CACHE = 'muse-shell-v2';
+const SHELL_CACHE = 'muse-shell-v3';
 const SHELL = ['./', 'index.html', 'pocket.js', 'app.js', 'style.css', 'scenes.js', 'vendor/three.webgpu.min.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png'];
 let state = null;            // { encKey, macKey, index } — only in memory
 let waiting = [];            // fetches waiting for keys after a restart
@@ -30,8 +30,9 @@ async function needKeys() {
   return !!state;
 }
 
-async function bundle() {
-  const r = await (await caches.open('muse-pocket')).match('/__bundle');
+async function bundle(part) { // the main file, or an update file stored next to it
+  const path = !part || part === state.main ? '/__bundle' : '/__update/' + part;
+  const r = await (await caches.open('muse-pocket')).match(path);
   return r ? r.blob() : null;
 }
 
@@ -39,8 +40,9 @@ async function plain(path) {
   if (recent.has(path)) return recent.get(path);
   const entry = state.index[path];
   if (!entry) return null;
-  const [off, len, mime] = entry;
-  const blob = await bundle();
+  const [off, len, mime, part] = entry;
+  const blob = await bundle(part);
+  if (!blob) throw new Error('missing');
   const buf = await blob.slice(off, off + len).arrayBuffer();
   const ok = await crypto.subtle.verify('HMAC', state.macKey, buf.slice(len - 32), buf.slice(0, len - 32));
   if (!ok) throw new Error('damaged');
