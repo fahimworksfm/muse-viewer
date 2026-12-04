@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en" data-style="night">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Muse</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Muse">
+<meta name="theme-color" content="#0b0d13">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon.svg">
+<script>try { var st = localStorage.getItem('muse.look'); if (st) document.documentElement.dataset.style = st; } catch (e) {}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,800&family=Inter:wght@400;500;600;700&family=Manrope:wght@500;700;800&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="pocket">
+<div class="gate" id="gate">
+  <div class="gate-card">
+    <div class="gate-logo"><span class="brand-mark" aria-hidden="true"></span> Muse</div>
+    <p class="gate-sub" id="gate-sub">Your conversations, private to this phone.</p>
+    <div id="gate-pick" hidden>
+      <p class="gate-help">Choose your <b>Muse Pocket</b> file. Your Mac saves it to <b>Google Drive › Muse</b> (or iCloud Drive › Muse).</p>
+      <label class="gate-btn"><input type="file" id="gate-file" hidden>Choose file</label>
+    </div>
+    <form id="gate-unlock" hidden autocomplete="off">
+      <p class="gate-help" id="gate-file-name"></p>
+      <input type="password" id="gate-pw" placeholder="Password" autocomplete="current-password" enterkeyhint="go">
+      <button class="gate-btn" type="submit" id="gate-go">Unlock</button>
+      <button class="gate-link" type="button" id="gate-other">Use a different file</button>
+    </form>
+    <p class="gate-msg" id="gate-msg" role="status"></p>
+    <p class="gate-fine">Decrypted only on this phone. Nothing is sent anywhere.</p>
+  </div>
+</div>
+<div class="shell">
+  <aside class="side" id="side" aria-label="People">
+    <div class="side-top">
+      <a class="brand" href="#all/timeline"><span class="brand-mark" aria-hidden="true"></span><span>Muse</span></a>
+      <button class="icon-btn side-close" id="side-close" aria-label="Close people list">✕</button>
+    </div>
+    <div class="side-search"><input id="side-q" type="search" placeholder="Search people…" autocomplete="off"></div>
+    <nav class="side-list" id="people"></nav>
+    <div class="side-tools">
+      <button class="tool" data-matches id="tool-matches" hidden>🔗 <span>Possible matches</span><b id="tool-matches-n"></b></button>
+      <button class="tool" data-cleanup>🧹 <span>Clean up</span></button>
+      <button class="tool" id="tool-style">🎨 <span>Appearance</span></button>
+    </div>
+  </aside>
+  <div class="side-scrim" id="side-scrim"></div>
+
+  <div class="content">
+    <header class="top">
+      <button class="icon-btn menu-btn" id="menu-btn" aria-label="People">☰</button>
+      <div class="scope-title" id="scope-title"></div>
+      <nav class="tabs" id="tabs">
+        <a href="#all/timeline" data-view="timeline"><span class="ti"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12c2.5-6 5-6 7.5 0s5 6 7.5 0c.9-2.2 1.8-3.4 3-3.8"/></svg></span><span class="tl">Timeline</span></a>
+        <a href="#all/photos" data-view="photos"><span class="ti"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m4 18 5.5-5.5 4 4 2.5-2.5 4 4"/></svg></span><span class="tl">Photos</span></a>
+        <a href="#all/places" data-view="places"><span class="ti"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg></span><span class="tl">Places</span></a>
+        <a href="#all/voice" data-view="voice"><span class="ti"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></span><span class="tl">Voice</span></a>
+        <a href="#all/shared" data-view="shared"><span class="ti"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg></span><span class="tl">Shared</span></a>
+        <a href="#all/galaxy" data-view="galaxy"><span class="ti"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.6 4.3 4.4 1.6-4.4 1.6L12 15.3l-1.6-4.3L6 9.4l4.4-1.6z"/><path d="M18.5 15l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7zM5.5 15.5l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z"/></svg></span><span class="tl">Galaxy</span></a>
+      </nav>
+      <button class="story-btn" id="open-story" title="Play the story">▶<span class="sb-l"> Story</span></button>
+    </header>
+    <main>
+      <section class="view" id="view-timeline"></section>
+      <section class="view" id="view-photos"></section>
+      <section class="view" id="view-places"></section>
+      <section class="view" id="view-voice"></section>
+      <section class="view" id="view-shared"></section>
+      <section class="view" id="view-galaxy"></section>
+    </main>
+  </div>
+</div>
+<span id="brand-sub" hidden></span>
+
+<div class="drawer" id="drawer" aria-hidden="true">
+  <div class="drawer-scrim" data-close></div>
+  <aside class="drawer-panel" role="dialog" aria-modal="true">
+    <button class="icon-btn drawer-close" data-close aria-label="Close">✕</button>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+</div>
+
+<div class="lightbox" id="lightbox" aria-hidden="true">
+  <button class="icon-btn lb-close" data-close aria-label="Close">✕</button>
+  <button class="lb-nav lb-prev" aria-label="Previous">‹</button>
+  <div class="lb-stage" id="lb-stage"></div>
+  <button class="lb-nav lb-next" aria-label="Next">›</button>
+  <aside class="lb-side" id="lb-side"></aside>
+</div>
+
+<div class="story" id="story" aria-hidden="true">
+  <div class="story-bars" id="story-bars"></div>
+  <button class="icon-btn story-close" id="story-close" aria-label="Close story">✕</button>
+  <div class="story-stage" id="story-stage"></div>
+  <div class="story-tap story-tap-l" id="story-prev"></div>
+  <div class="story-tap story-tap-r" id="story-next"></div>
+</div>
+
+<div class="cover" id="cover" hidden>
+  <div class="cover-top"><span class="brand-mark" aria-hidden="true"></span><span>Muse</span><span class="cover-time" id="cover-time"></span></div>
+  <div class="cover-stage" id="cover-stage"><canvas id="cover-3d" aria-label="Muse, a book of your messages"></canvas><div class="cover-flat" id="cover-flat" hidden></div></div>
+  <div class="cover-cards" id="cover-cards"></div>
+  <div class="cover-dots" id="cover-dots"></div>
+  <div class="cover-foot">
+    <p class="cover-hint"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="8" height="14" rx="1.6"/><rect x="13" y="5" width="8" height="14" rx="1.6"/><path d="M11 12h2"/></svg> Unfold to open</p>
+    <button class="btn cover-use" id="cover-use">Use on this screen</button>
+    <label class="cover-priv"><input type="checkbox" id="cover-priv"> Hide names and photos on the cover</label>
+  </div>
+</div>
+
+<div class="menu-pop" id="menu-pop" hidden></div>
+<div class="toast" id="toast"></div>
+<div class="bg-pill" id="bg-pill" role="status" aria-live="polite"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="pocket.js"></script>
+</body>
+</html>
